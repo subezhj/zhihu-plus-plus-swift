@@ -5,7 +5,7 @@ struct OfflineReaderView: View {
     var onOpenOnline: ((AnswerRouteDTO) -> Void)? = nil
     @State private var package: OfflineQuestionPackage?
     @State private var loadFailed = false
-    @State private var commentPlainTexts: [Int64: String] = [:]
+    @State private var commentPlainTexts: [String: String] = [:]
     @State private var selectedIndex: Int = 0
     @State private var isDetailExpanded = false
     @State private var showsIndexSheet = false
@@ -70,7 +70,7 @@ struct OfflineReaderView: View {
             loadFailed = false
             let loaded = await OfflineStorageService.shared.loadPackage(questionID: questionID)
             if let loaded {
-                var cachedTexts: [Int64: String] = [:]
+                var cachedTexts: [String: String] = [:]
                 for (_, commentList) in loaded.comments {
                     for comment in commentList {
                         cachedTexts[comment.id] = QARichContentParser.plainText(comment.contentHTML)
