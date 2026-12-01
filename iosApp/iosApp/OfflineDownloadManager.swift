@@ -25,10 +25,16 @@ final class OfflineDownloadManager: ObservableObject {
     @Published private(set) var activeQuestionID: Int64?
 
     private let storage: OfflineStorageService
+    private let imageSession: URLSession
     private var downloadTask: Task<Void, Never>?
+    private var activeDownloadID: UInt64 = 0
 
-    init(storage: OfflineStorageService = .shared) {
+    init(
+        storage: OfflineStorageService = .shared,
+        imageSession: URLSession = .shared
+    ) {
         self.storage = storage
+        self.imageSession = imageSession
     }
 
     var isDownloading: Bool {
@@ -36,9 +42,10 @@ final class OfflineDownloadManager: ObservableObject {
     }
 
     func cancel() {
+        activeDownloadID &+= 1
         downloadTask?.cancel()
         downloadTask = nil
-        if let qid = activeQuestionID {
+        if activeQuestionID != nil {
             state = .idle
             activeQuestionID = nil
         }
@@ -51,8 +58,13 @@ final class OfflineDownloadManager: ObservableObject {
     ) {
         guard !isDownloading else { return }
 
+        activeDownloadID &+= 1
+        let currentDownloadID = activeDownloadID
         activeQuestionID = questionID
         state = .downloading(questionID: questionID, progress: 0.05, message: "正在获取问题详情...")
+
+        let storage = self.storage
+        let imageSession = self.imageSession
 
         downloadTask = Task { [weak self] in
             guard let self else { return }
@@ -61,10 +73,9 @@ final class OfflineDownloadManager: ObservableObject {
                 let route = QuestionRouteDTO(questionID: questionID)
                 let question = try await repository.fetchQuestion(route)
                 try Task.checkCancellation()
+                guard self.activeDownloadID == currentDownloadID else { return }
 
-                await MainActor.run {
-                    self.state = .downloading(questionID: questionID, progress: 0.15, message: "正在获取回答列表...")
-                }
+                self.state = .downloading(questionID: questionID, progress: 0.15, message: "正在获取回答列表...")
 
                 // 2. 分页获取 AnswerPreviewDTO 列表直到达到 targetCount
                 var previews: [AnswerPreviewDTO] = []
@@ -92,7 +103,6 @@ final class OfflineDownloadManager: ObservableObject {
                 var answers: [AnswerDTO] = []
                 var imageURLsToDownload: Set<URL> = []
 
-                // 收集问题描述中的图片
                 for block in question.detailBlocks {
                     if case let .image(img) = block {
                         imageURLsToDownload.insert(img.url)
@@ -102,14 +112,13 @@ final class OfflineDownloadManager: ObservableObject {
                 let totalAnswers = targetPreviews.count
                 for (index, preview) in targetPreviews.enumerated() {
                     try Task.checkCancellation()
+                    guard self.activeDownloadID == currentDownloadID else { return }
                     let progress = 0.15 + (0.55 * Double(index) / Double(totalAnswers))
-                    await MainActor.run {
-                        self.state = .downloading(
-                            questionID: questionID,
-                            progress: progress,
-                            message: "正在下载回答全文 (\(index + 1)/\(totalAnswers))..."
-                        )
-                    }
+                    self.state = .downloading(
+                        questionID: questionID,
+                        progress: progress,
+                        message: "正在下载回答全文 (\(index + 1)/\(totalAnswers))..."
+                    )
 
                     let answerRoute = AnswerRouteDTO(
                         contentID: preview.answerID,
@@ -120,7 +129,6 @@ final class OfflineDownloadManager: ObservableObject {
                     let fullAnswer = try await repository.fetchAnswer(answerRoute)
                     answers.append(fullAnswer)
 
-                    // 收集配图 URL
                     for block in fullAnswer.blocks {
                         if case let .image(img) = block {
                             imageURLsToDownload.insert(img.url)
@@ -128,28 +136,38 @@ final class OfflineDownloadManager: ObservableObject {
                     }
                 }
 
-                // 4. 下载图片资源
-                let totalImages = imageURLsToDownload.count
+                // 4. 有界并发下载图片资源（最多 4 并发）
+                let imageList = Array(imageURLsToDownload)
+                let totalImages = imageList.count
                 if totalImages > 0 {
-                    var downloadedCount = 0
-                    for imgURL in imageURLsToDownload {
-                        try Task.checkCancellation()
-                        downloadedCount += 1
-                        let progress = 0.70 + (0.15 * Double(downloadedCount) / Double(totalImages))
-                        await MainActor.run {
+                    var completedImages = 0
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        let maxConcurrency = 4
+                        var iterator = imageList.makeIterator()
+                        for _ in 0..<min(maxConcurrency, totalImages) {
+                            if let url = iterator.next() {
+                                group.addTask {
+                                    try await Self.downloadImageIfNeeded(url, storage: storage, session: imageSession)
+                                }
+                            }
+                        }
+                        while try await group.next() != nil {
+                            try Task.checkCancellation()
+                            completedImages += 1
+                            guard self.activeDownloadID == currentDownloadID else {
+                                group.cancelAll()
+                                return
+                            }
+                            let progress = 0.70 + (0.15 * Double(completedImages) / Double(totalImages))
                             self.state = .downloading(
                                 questionID: questionID,
                                 progress: progress,
-                                message: "正在缓存正文配图 (\(downloadedCount)/\(totalImages))..."
+                                message: "正在缓存正文配图 (\(completedImages)/\(totalImages))..."
                             )
-                        }
-
-                        // 检查本地是否已存在
-                        let alreadyHas = await self.storage.hasCachedImage(for: imgURL)
-                        if !alreadyHas {
-                            if let (data, response) = try? await URLSession.shared.data(from: imgURL),
-                               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                                await self.storage.saveImageData(data, for: imgURL)
+                            if let nextURL = iterator.next() {
+                                group.addTask {
+                                    try await Self.downloadImageIfNeeded(nextURL, storage: storage, session: imageSession)
+                                }
                             }
                         }
                     }
@@ -159,31 +177,34 @@ final class OfflineDownloadManager: ObservableObject {
                 var answerComments: [Int64: [CommentDTO]] = [:]
                 for (cIndex, answer) in answers.enumerated() {
                     try Task.checkCancellation()
+                    guard self.activeDownloadID == currentDownloadID else { return }
                     let progress = 0.85 + (0.12 * Double(cIndex) / Double(answers.count))
-                    await MainActor.run {
-                        self.state = .downloading(
-                            questionID: questionID,
-                            progress: progress,
-                            message: "正在缓存热门评论 (\(cIndex + 1)/\(answers.count))..."
-                        )
-                    }
-                    if let comments = try? await repository.fetchAnswerComments(answerID: answer.route.contentID, limit: 10),
-                       !comments.isEmpty {
-                        answerComments[answer.route.contentID] = comments
+                    self.state = .downloading(
+                        questionID: questionID,
+                        progress: progress,
+                        message: "正在缓存热门评论 (\(cIndex + 1)/\(answers.count))..."
+                    )
+                    do {
+                        let comments = try await repository.fetchAnswerComments(answerID: answer.route.contentID, limit: 10)
+                        if !comments.isEmpty {
+                            answerComments[answer.route.contentID] = comments
+                        }
+                    } catch {
+                        if error.isNativeRequestCancellation { throw CancellationError() }
                     }
                 }
 
                 // 6. 打包并保存
-                await MainActor.run {
-                    self.state = .downloading(questionID: questionID, progress: 0.98, message: "正在写入本地存储...")
-                }
+                try Task.checkCancellation()
+                guard self.activeDownloadID == currentDownloadID else { return }
+                self.state = .downloading(questionID: questionID, progress: 0.98, message: "正在写入本地存储...")
 
                 let manifest = OfflineQuestionManifest(
                     questionID: questionID,
                     title: question.title,
                     answerCount: question.answerCount,
                     cachedAnswerCount: answers.count,
-                    totalByteSize: 0, // 会在下次统计时刷新
+                    totalByteSize: 0,
                     cachedAt: Date()
                 )
                 let package = OfflineQuestionPackage(
@@ -192,23 +213,38 @@ final class OfflineDownloadManager: ObservableObject {
                     answers: answers,
                     comments: answerComments
                 )
-                try await self.storage.save(package: package)
+                try await storage.save(package: package)
 
-                await MainActor.run {
-                    self.activeQuestionID = nil
-                    self.state = .completed(questionID: questionID, count: answers.count)
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self.activeQuestionID = nil
-                    self.state = .idle
-                }
+                guard self.activeDownloadID == currentDownloadID else { return }
+                self.activeQuestionID = nil
+                self.state = .completed(questionID: questionID, count: answers.count)
+            } catch where error.isNativeRequestCancellation {
+                guard self.activeDownloadID == currentDownloadID else { return }
+                self.activeQuestionID = nil
+                self.state = .idle
             } catch {
-                await MainActor.run {
-                    self.activeQuestionID = nil
-                    self.state = .failed(questionID: questionID, message: error.localizedDescription)
-                }
+                guard self.activeDownloadID == currentDownloadID else { return }
+                self.activeQuestionID = nil
+                self.state = .failed(questionID: questionID, message: error.localizedDescription)
             }
+        }
+    }
+
+    nonisolated private static func downloadImageIfNeeded(
+        _ url: URL,
+        storage: OfflineStorageService,
+        session: URLSession
+    ) async throws {
+        try Task.checkCancellation()
+        if await storage.hasCachedImage(for: url) { return }
+        do {
+            let (data, response) = try await session.data(from: url)
+            try Task.checkCancellation()
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                await storage.saveImageData(data, for: url)
+            }
+        } catch {
+            if error.isNativeRequestCancellation { throw CancellationError() }
         }
     }
 }

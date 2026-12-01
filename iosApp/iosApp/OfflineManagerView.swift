@@ -4,7 +4,7 @@ struct OfflineManagerView: View {
     @State private var manifests: [OfflineQuestionManifest] = []
     @State private var totalSizeString: String = "正在计算..."
     @State private var showsDeleteAllAlert = false
-    @StateObject private var downloadManager = OfflineDownloadManager.shared
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
 
     var body: some View {
         List {

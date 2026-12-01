@@ -202,9 +202,9 @@ actor URLSessionCreationRepository: CreationRepository {
             throw CreationError.loginRequired
         } catch ZhihuAPIError.accountUnavailable {
             throw CreationError.loginRequired
-        } catch ZhihuAPIError.httpStatus(401) {
+        } catch ZhihuAPIError.httpStatus(401, _) {
             throw CreationError.loginRequired
-        } catch ZhihuAPIError.httpStatus(403) {
+        } catch ZhihuAPIError.httpStatus(403, _) {
             throw CreationError.riskControlRequired
         } catch is CancellationError {
             throw CancellationError()

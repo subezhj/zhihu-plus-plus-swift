@@ -709,27 +709,13 @@ private struct NativeHistoryRow: View {
         Group {
             if let destination = item.destination {
                 Button { onOpenContent(destination) } label: {
-                    if presentation.liquidGlassEnabled {
-                        rowContent
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .liquidGlassCard(cornerRadius: 16, isProminent: false)
-                    } else {
-                        rowContent
-                            .nativeFeedCard(cornerRadius: 14)
-                    }
-                }
-                .buttonStyle(.plain)
-            } else {
-                if presentation.liquidGlassEnabled {
-                    rowContent
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .liquidGlassCard(cornerRadius: 16, isProminent: false)
-                } else {
                     rowContent
                         .nativeFeedCard(cornerRadius: 14)
                 }
+                .buttonStyle(.plain)
+            } else {
+                rowContent
+                    .nativeFeedCard(cornerRadius: 14)
             }
         }
     }

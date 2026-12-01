@@ -30,12 +30,13 @@ struct FeedItemRow: View {
     }
 
     private var rowContent: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.title)
                         .font(NativeTypography.feedTitle(scale: presentation.feedFontScale))
                         .foregroundStyle(.primary)
+                        .lineSpacing(2.5)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -44,7 +45,7 @@ struct FeedItemRow: View {
                         Text(summary)
                             .font(NativeTypography.feedExcerpt(scale: presentation.feedFontScale))
                             .foregroundStyle(.secondary)
-                            .lineSpacing(presentation.extraLineSpacing(for: renderedPointSize) * 0.45)
+                            .lineSpacing(max(3, presentation.extraLineSpacing(for: renderedPointSize) * 0.55))
                             .lineLimit(presentation.feedExcerptLines)
                     }
                 }
@@ -57,7 +58,7 @@ struct FeedItemRow: View {
                         url: thumbnailURL,
                         cropAnchor: thumbnailPlacement.cropAnchor
                     )
-                    .frame(width: 86, height: 62)
+                    .frame(width: 96, height: 68)
                     .clipped()
                 }
             }
@@ -121,7 +122,11 @@ private struct FeedSingleThumbnail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
         .accessibilityHidden(true)
     }
 }
@@ -259,11 +264,12 @@ private struct FeedItemAuthorLabel: View {
                     }
                 }
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 20, height: 20)
             .clipShape(Circle())
+            .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
 
             Text(author.displayName)
-                .font(NativeTypography.authorName(scale: presentation.feedFontScale))
+                .font(NativeTypography.footnote(scale: presentation.feedFontScale).weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -306,35 +312,22 @@ private struct FeedMediaPreview: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let itemWidth = width(
-                availableWidth: geometry.size.width,
-                itemCount: visibleMedia.count
-            )
-            HStack(spacing: spacing) {
-                ForEach(visibleMedia) { item in
-                    FeedMediaThumbnail(
-                        media: item,
-                        overflowCount: item.id == visibleMedia.last?.id
-                            ? max(0, media.count - visibleMedia.count)
-                            : 0
-                    )
-                    .frame(width: itemWidth, height: height)
-                }
+        HStack(spacing: spacing) {
+            ForEach(visibleMedia) { item in
+                FeedMediaThumbnail(
+                    media: item,
+                    overflowCount: item.id == visibleMedia.last?.id
+                        ? max(0, media.count - visibleMedia.count)
+                        : 0
+                )
+                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+                .clipped()
             }
-            .frame(width: geometry.size.width, height: height, alignment: .leading)
-            .clipped()
         }
-        .frame(height: height)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("想法包含 \(media.count) 张图片")
-    }
-
-    private func width(availableWidth: CGFloat, itemCount: Int) -> CGFloat {
-        guard itemCount > 0 else { return 0 }
-        let totalSpacing = spacing * CGFloat(itemCount - 1)
-        return max(0, (availableWidth - totalSpacing) / CGFloat(itemCount))
     }
 }
 

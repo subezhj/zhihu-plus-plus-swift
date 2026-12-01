@@ -227,7 +227,10 @@ final class NativeAccountStore: ObservableObject {
 
     var isSignedIn: Bool { identity != nil }
 
+    private var generation: UInt64 = 0
+
     func reloadFromKeychain() {
+        generation &+= 1
         do {
             apply(try repository.load())
             try reloadAccountList()
@@ -238,20 +241,25 @@ final class NativeAccountStore: ObservableObject {
 
     func refresh() async {
         guard !isRefreshing else { return }
+        let currentGeneration = generation
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            apply(try await repository.refreshProfile())
+            let refreshed = try await repository.refreshProfile()
+            guard generation == currentGeneration, !Task.isCancelled else { return }
+            apply(refreshed)
             try reloadAccountList()
-        } catch is CancellationError {
+        } catch where error.isNativeRequestCancellation {
             return
         } catch {
+            guard generation == currentGeneration else { return }
             state = .failed(message: error.localizedDescription, retainedIdentity: identity)
         }
     }
 
     func signOut() {
         guard !isSigningOut else { return }
+        generation &+= 1
         isSigningOut = true
         defer { isSigningOut = false }
         do {
@@ -265,6 +273,7 @@ final class NativeAccountStore: ObservableObject {
 
     func switchAccount(to accountID: String) {
         guard switchingToAccountID == nil, deletingAccountID == nil, currentAccountID != accountID else { return }
+        generation &+= 1
         switchingToAccountID = accountID
         defer { switchingToAccountID = nil }
         do {

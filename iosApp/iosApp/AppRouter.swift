@@ -279,12 +279,17 @@ final class HostModel: ObservableObject {
         onNavigate: @escaping (QANavigationIntent) -> Void
     ) -> CommentHostModel {
         if let cached = commentHostCache[route] {
+            cached.updateNavigation(
+                onPersonNavigate: onPersonNavigate,
+                onNavigate: onNavigate
+            )
             touchCommentHostCache(route)
             return cached
         }
         let model = CommentHostModel(
             route: route,
             accountStore: accountStore,
+            client: apiClient,
             onPersonNavigate: onPersonNavigate,
             onNavigate: onNavigate
         )

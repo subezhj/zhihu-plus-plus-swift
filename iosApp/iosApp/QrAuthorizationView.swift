@@ -218,16 +218,64 @@ private struct QrCodeScannerView: UIViewControllerRepresentable {
     }
 }
 
+private final class QrCaptureSessionController: @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.github.zly2006.zhplus.qr-scanner")
+    private var isActive = true
+
+    func configure(
+        delegate: AVCaptureMetadataOutputObjectsDelegate,
+        onReady: @escaping @Sendable () -> Void,
+        onFailure: @escaping @Sendable (String) -> Void
+    ) {
+        sessionQueue.async { [self] in
+            guard isActive else { return }
+            guard let device = AVCaptureDevice.default(for: .video) else {
+                onFailure("当前设备没有可用的相机")
+                return
+            }
+            do {
+                let input = try AVCaptureDeviceInput(device: device)
+                let output = AVCaptureMetadataOutput()
+                guard session.canAddInput(input), session.canAddOutput(output) else {
+                    onFailure("无法启动二维码扫描")
+                    return
+                }
+                session.addInput(input)
+                session.addOutput(output)
+                guard output.availableMetadataObjectTypes.contains(.qr) else {
+                    onFailure("当前设备不支持二维码扫描")
+                    return
+                }
+                output.setMetadataObjectsDelegate(delegate, queue: DispatchQueue.main)
+                output.metadataObjectTypes = [.qr]
+                onReady()
+                session.startRunning()
+            } catch {
+                onFailure("无法访问相机：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { [self] in
+            isActive = false
+            if session.isRunning {
+                session.stopRunning()
+            }
+        }
+    }
+}
+
 private final class QrCodeScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCode: (String) -> Void
     var onFailure: (String) -> Void
 
-    private let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "com.github.zly2006.zhplus.qr-scanner")
+    private let sessionController = QrCaptureSessionController()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var hasDeliveredResult = false
     private var isViewActive = true
-    private var isSessionActive = true
+    private var cameraPermissionTask: Task<Void, Never>?
 
     init(onCode: @escaping (String) -> Void, onFailure: @escaping (String) -> Void) {
         self.onCode = onCode
@@ -254,12 +302,9 @@ private final class QrCodeScannerViewController: UIViewController, AVCaptureMeta
     func stopScanning() {
         hasDeliveredResult = true
         isViewActive = false
-        sessionQueue.async { [self] in
-            isSessionActive = false
-            if session.isRunning {
-                session.stopRunning()
-            }
-        }
+        cameraPermissionTask?.cancel()
+        cameraPermissionTask = nil
+        sessionController.stop()
     }
 
     private func prepareCamera() {
@@ -267,8 +312,9 @@ private final class QrCodeScannerViewController: UIViewController, AVCaptureMeta
         case .authorized:
             configureSession()
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
-                guard let self else { return }
+            cameraPermissionTask = Task { @MainActor [weak self] in
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                guard let self, !Task.isCancelled, self.isViewActive else { return }
                 if granted {
                     self.configureSession()
                 } else {
@@ -283,49 +329,30 @@ private final class QrCodeScannerViewController: UIViewController, AVCaptureMeta
     }
 
     private func configureSession() {
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            guard self.isSessionActive else { return }
-            guard let device = AVCaptureDevice.default(for: .video) else {
-                self.reportFailure("当前设备没有可用的相机")
-                return
-            }
-            do {
-                let input = try AVCaptureDeviceInput(device: device)
-                let output = AVCaptureMetadataOutput()
-                guard self.session.canAddInput(input), self.session.canAddOutput(output) else {
-                    self.reportFailure("无法启动二维码扫描")
-                    return
-                }
-                self.session.addInput(input)
-                self.session.addOutput(output)
-                guard output.availableMetadataObjectTypes.contains(.qr) else {
-                    self.reportFailure("当前设备不支持二维码扫描")
-                    return
-                }
-                output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
-                output.metadataObjectTypes = [.qr]
-
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    let layer = AVCaptureVideoPreviewLayer(session: self.session)
+        let controller = sessionController
+        controller.configure(
+            delegate: self,
+            onReady: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isViewActive else { return }
+                    let layer = AVCaptureVideoPreviewLayer(session: controller.session)
                     layer.videoGravity = .resizeAspectFill
                     layer.frame = self.view.bounds
                     self.view.layer.insertSublayer(layer, at: 0)
                     self.previewLayer = layer
                 }
-                self.session.startRunning()
-            } catch {
-                self.reportFailure("无法访问相机：\(error.localizedDescription)")
+            },
+            onFailure: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.reportFailure(message)
+                }
             }
-        }
+        )
     }
 
     private func reportFailure(_ message: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isViewActive else { return }
-            self.onFailure(message)
-        }
+        guard isViewActive else { return }
+        onFailure(message)
     }
 
     func metadataOutput(

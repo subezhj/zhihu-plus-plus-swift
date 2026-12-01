@@ -237,11 +237,15 @@ final class NativeNotificationStore: ObservableObject {
     }
 
     func refreshUnreadCounts() async {
+        let current = revision
         do {
-            unreadCounts = try await repository.fetchUnreadCounts()
-        } catch is CancellationError {
+            let counts = try await repository.fetchUnreadCounts()
+            guard revision == current, !Task.isCancelled else { return }
+            unreadCounts = counts
+        } catch where error.isNativeRequestCancellation {
             return
         } catch {
+            guard revision == current else { return }
             if items.isEmpty { errorMessage = error.localizedDescription }
         }
     }
@@ -278,7 +282,9 @@ final class NativeNotificationStore: ObservableObject {
     }
 
     func markCategoryAsRead(_ category: NativeNotificationCategory) async throws {
+        let current = revision
         try await repository.markCategoryAsRead(category)
+        guard revision == current, !Task.isCancelled else { return }
         unreadCounts[category] = 0
         pages[category] = (pages[category] ?? []).map {
             NativeNotificationItem(
@@ -425,27 +431,13 @@ private struct NativeNotificationRow: View {
         Group {
             if let destination = item.destination {
                 Button { onOpenContent(destination) } label: {
-                    if presentation.liquidGlassEnabled {
-                        rowContent
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .liquidGlassCard(cornerRadius: 16, isProminent: false)
-                    } else {
-                        rowContent
-                            .nativeFeedCard(cornerRadius: 14)
-                    }
-                }
-                .buttonStyle(.plain)
-            } else {
-                if presentation.liquidGlassEnabled {
-                    rowContent
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .liquidGlassCard(cornerRadius: 16, isProminent: false)
-                } else {
                     rowContent
                         .nativeFeedCard(cornerRadius: 14)
                 }
+                .buttonStyle(.plain)
+            } else {
+                rowContent
+                    .nativeFeedCard(cornerRadius: 14)
             }
         }
     }

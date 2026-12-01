@@ -103,14 +103,18 @@ final class LocalAuthenticationAppLockAuthenticator: NativeAppLockAuthenticating
             return .failed(policyError?.localizedDescription ?? "设备身份验证不可用")
         }
 
-        return await withCheckedContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
-                if success {
-                    continuation.resume(returning: .authenticated)
-                } else {
-                    continuation.resume(returning: .failed(error?.localizedDescription ?? "未能解锁"))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+                    if success {
+                        continuation.resume(returning: .authenticated)
+                    } else {
+                        continuation.resume(returning: .failed(error?.localizedDescription ?? "未能解锁"))
+                    }
                 }
             }
+        } onCancel: {
+            context.invalidate()
         }
     }
 
@@ -142,6 +146,7 @@ final class NativeAppLockCoordinator: ObservableObject {
 
     private let authenticator: NativeAppLockAuthenticating
     private var isEnabled: Bool
+    private var lockGeneration: UInt64 = 0
 
     init(
         storedPreference: Bool?,
@@ -160,6 +165,7 @@ final class NativeAppLockCoordinator: ObservableObject {
 
     func updatePreference(_ enabled: Bool) {
         guard !enabled || capability.isAvailable else { return }
+        lockGeneration &+= 1
         isEnabled = enabled
         state = enabled ? .locked : .unlocked
     }
@@ -167,11 +173,13 @@ final class NativeAppLockCoordinator: ObservableObject {
     func refreshCapability() {
         capability = authenticator.capability()
         if isEnabled, state == .unlocked {
+            lockGeneration &+= 1
             state = .locked
         }
     }
 
     func lock() {
+        lockGeneration &+= 1
         guard isEnabled else {
             state = .unlocked
             return
@@ -186,8 +194,11 @@ final class NativeAppLockCoordinator: ObservableObject {
         }
         guard state != .unlocking else { return }
 
+        let currentGeneration = lockGeneration
         state = .unlocking
-        switch await authenticator.authenticate(localizedReason: localizedReason) {
+        let result = await authenticator.authenticate(localizedReason: localizedReason)
+        guard lockGeneration == currentGeneration, isEnabled, !Task.isCancelled else { return }
+        switch result {
         case .authenticated:
             state = .unlocked
         case let .failed(message):

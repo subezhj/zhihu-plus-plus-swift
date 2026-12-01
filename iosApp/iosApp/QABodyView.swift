@@ -29,8 +29,8 @@ struct QABodyView: View {
     private var galleryURLs: [URL] { galleryImages.map(\.url) }
 
     var body: some View {
-        // 连续正文段落合并到单个 UITextView：支持跨段长按选择复制
-        VStack(alignment: .leading, spacing: presentation.blockSpacing()) {
+        // 连续正文段落合并到单个 UITextView：支持跨段长按选择复制；使用惰性容器避免长回答一次性全量布局
+        LazyVStack(alignment: .leading, spacing: presentation.blockSpacing()) {
             groupedBlocks
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,36 +42,48 @@ struct QABodyView: View {
         })
     }
 
-    private enum GroupedBlock {
-        case paragraphGroup([QAInlineRun])
+    private enum GroupedBlock: Identifiable {
+        case paragraphGroup(id: UUID, runs: [QAInlineRun])
         case block(QABodyBlock)
+
+        var id: UUID {
+            switch self {
+            case let .paragraphGroup(id, _): return id
+            case let .block(block): return block.id
+            }
+        }
     }
 
     /// 把连续正文段落合并为一组（跨段选择复制），遇到非段落块断开
     private var groupedItems: [GroupedBlock] {
+        var groupID: UUID?
         var paragraphs: [QAInlineRun] = []
         var items: [GroupedBlock] = []
         for block in blocks {
-            if case let .paragraph(_, runs) = block {
+            if case let .paragraph(id, runs) = block {
+                if groupID == nil { groupID = id }
                 if !paragraphs.isEmpty { paragraphs.append(QAInlineRun(text: "\n")) }
                 paragraphs.append(contentsOf: runs)
             } else {
-                if !paragraphs.isEmpty {
-                    items.append(.paragraphGroup(paragraphs))
+                if let existingID = groupID, !paragraphs.isEmpty {
+                    items.append(.paragraphGroup(id: existingID, runs: paragraphs))
                     paragraphs = []
+                    groupID = nil
                 }
                 items.append(.block(block))
             }
         }
-        if !paragraphs.isEmpty { items.append(.paragraphGroup(paragraphs)) }
+        if let existingID = groupID, !paragraphs.isEmpty {
+            items.append(.paragraphGroup(id: existingID, runs: paragraphs))
+        }
         return items
     }
 
     @ViewBuilder
     private var groupedBlocks: some View {
-        ForEach(groupedItems.indices, id: \.self) { index in
-            switch groupedItems[index] {
-            case let .paragraphGroup(runs):
+        ForEach(groupedItems) { item in
+            switch item {
+            case let .paragraphGroup(_, runs):
                 QARichTextView(
                     runs: runs,
                     pointSize: bodyPointSize * presentation.fontScale,
@@ -299,6 +311,7 @@ private struct QAListDisplayRow: Identifiable {
     let runs: [QAInlineRun]
 }
 
+@MainActor
 private final class NativeBodyImageMemoryCache {
     static let shared = NativeBodyImageMemoryCache()
     private let cache = NSCache<NSURL, UIImage>()
@@ -319,6 +332,14 @@ private final class NativeBodyImageMemoryCache {
 }
 
 private enum NativeImageDownsampler {
+    static func downsampleAsync(data: Data, maxPixelSize: CGFloat = 1600) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: downsample(data: data, maxPixelSize: maxPixelSize))
+            }
+        }
+    }
+
     static func downsample(data: Data, maxPixelSize: CGFloat = 1600) -> UIImage? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
@@ -357,10 +378,8 @@ private final class NativeStaticImageLoader: ObservableObject {
 
         // 优先检查本地离线磁盘缓存
         if let offlineData = await OfflineStorageService.shared.cachedImageData(for: url),
-           let decoded = await Task.detached(priority: .userInitiated, operation: {
-               NativeImageDownsampler.downsample(data: offlineData)
-           }).value {
-            guard loadedURL == url else { return }
+           let decoded = await NativeImageDownsampler.downsampleAsync(data: offlineData) {
+            guard !Task.isCancelled, loadedURL == url else { return }
             NativeBodyImageMemoryCache.shared.store(decoded, for: url)
             self.image = decoded
             return
@@ -371,15 +390,14 @@ private final class NativeStaticImageLoader: ObservableObject {
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse,
                   (200..<300).contains(response.statusCode),
-                  let decoded = await Task.detached(priority: .userInitiated, operation: {
-                      NativeImageDownsampler.downsample(data: data)
-                  }).value
+                  let decoded = await NativeImageDownsampler.downsampleAsync(data: data)
             else { throw URLError(.cannotDecodeContentData) }
+            try Task.checkCancellation()
 
             guard loadedURL == url else { return }
             NativeBodyImageMemoryCache.shared.store(decoded, for: url)
             self.image = decoded
-        } catch is CancellationError {
+        } catch where error.isNativeRequestCancellation {
         } catch {
             guard loadedURL == url else { return }
             self.didFail = true

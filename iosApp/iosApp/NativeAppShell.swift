@@ -475,9 +475,9 @@ struct NativeAppShell: View {
     private var appTabView: some View {
         TabView(selection: tabSelection) {
             ForEach(NativeAppTab.fixedBottomBarTabs) { tab in
-                tabNavigationStack(for: tab)
-                    .tabItem { Label(tab.title, systemImage: tab.systemImage) }
-                    .tag(tab)
+                Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                    tabNavigationStack(for: tab)
+                }
             }
         }
     }

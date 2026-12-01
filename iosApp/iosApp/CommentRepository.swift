@@ -58,23 +58,14 @@ actor URLSessionCommentRepository: CommentRepository {
         let sortedURL = try applyingRequestedSort(to: candidateURL, level: level, sort: sort)
         let url = try applyingInlineReplyPageSize(to: sortedURL, level: level)
         let data = try await client.data(for: url, authentication: .accountRequired)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawData = root["data"] as? [Any]
-        else { throw CommentRepositoryError.malformedPayload }
-        let comments = rawData.compactMap { item -> CommentResponse? in
-            guard JSONSerialization.isValidJSONObject(item),
-                  let itemData = try? JSONSerialization.data(withJSONObject: item),
-                  let comment = try? JSONDecoder.comment.decode(CommentResponse.self, from: itemData)
-            else { return nil }
-            return comment
+        let envelope: CommentPageEnvelope
+        do {
+            envelope = try JSONDecoder.comment.decode(CommentPageEnvelope.self, from: data)
+        } catch {
+            throw CommentRepositoryError.malformedPayload
         }
-        let paging: CommentPagingResponse?
-        if let rawPaging = root["paging"], JSONSerialization.isValidJSONObject(rawPaging) {
-            let pagingData = try JSONSerialization.data(withJSONObject: rawPaging)
-            paging = try JSONDecoder.comment.decode(CommentPagingResponse.self, from: pagingData)
-        } else {
-            paging = nil
-        }
+        let comments = envelope.data.compactMap(\.value)
+        let paging = envelope.paging
         let blocked = await authorBlocking.blockedMemberIDs()
         let items = comments.compactMap { raw -> CommentDTO? in
             guard !blocked.contains(raw.author.id) else { return nil }
@@ -473,6 +464,19 @@ private extension JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return decoder
+    }
+}
+
+private struct CommentPageEnvelope: Decodable {
+    let data: [LossyCommentItem]
+    let paging: CommentPagingResponse?
+}
+
+private struct LossyCommentItem: Decodable {
+    let value: CommentResponse?
+
+    init(from decoder: Decoder) throws {
+        value = try? CommentResponse(from: decoder)
     }
 }
 

@@ -4,17 +4,32 @@ struct OfflineReaderView: View {
     let questionID: Int64
     var onOpenOnline: ((AnswerRouteDTO) -> Void)? = nil
     @State private var package: OfflineQuestionPackage?
+    @State private var loadFailed = false
+    @State private var commentPlainTexts: [Int64: String] = [:]
     @State private var selectedIndex: Int = 0
     @State private var isDetailExpanded = false
     @State private var showsIndexSheet = false
     @State private var showsCommentsSheet = false
     @Environment(\.nativeContentPresentation) private var contentPresentation
     @Environment(\.nativeHapticFeedback) private var hapticFeedback
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
             if let package {
                 contentView(package)
+            } else if loadFailed {
+                ContentUnavailableView {
+                    Label("无法加载离线内容", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("该离线缓存可能已损坏或已被删除。")
+                } actions: {
+                    Button("返回") {
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -51,8 +66,21 @@ struct OfflineReaderView: View {
                 }
             }
         }
-        .task {
-            package = await OfflineStorageService.shared.loadPackage(questionID: questionID)
+        .task(id: questionID) {
+            loadFailed = false
+            let loaded = await OfflineStorageService.shared.loadPackage(questionID: questionID)
+            if let loaded {
+                var cachedTexts: [Int64: String] = [:]
+                for (_, commentList) in loaded.comments {
+                    for comment in commentList {
+                        cachedTexts[comment.id] = QARichContentParser.plainText(comment.contentHTML)
+                    }
+                }
+                commentPlainTexts = cachedTexts
+                package = loaded
+            } else {
+                loadFailed = true
+            }
         }
     }
 
@@ -77,10 +105,13 @@ struct OfflineReaderView: View {
                             .padding(.vertical, 20)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
-                .padding(.bottom, 80) // 留出底部悬浮 ActionBar 的间距
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .padding(.bottom, 84) // 留出底部悬浮 ActionBar 的间距
+                .nativeReadableColumn()
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 35)
                     .onEnded { value in
@@ -229,6 +260,7 @@ struct OfflineReaderView: View {
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .shadow(color: Color.black.opacity(0.15), radius: 10, x: 0, y: 4)
+        .frame(maxWidth: 520)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
     }
@@ -481,7 +513,7 @@ struct OfflineReaderView: View {
                                 }
 
                                 // 评论文本内容（与正常评论区 14pt commentBody 保持一致）
-                                Text(QARichContentParser.plainText(comment.contentHTML))
+                                Text(commentPlainTexts[comment.id] ?? "")
                                     .font(NativeTypography.commentBody(scale: contentPresentation.fontScale))
                                     .foregroundStyle(.primary)
                                     .lineSpacing(contentPresentation.extraLineSpacing(for: 14 * contentPresentation.fontScale))

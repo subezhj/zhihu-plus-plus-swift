@@ -286,7 +286,9 @@ protocol AnswerOpenedHistory: Sendable {
 actor UserDefaultsAnswerOpenedHistory: AnswerOpenedHistory {
     private let defaults: UserDefaults
     private let key = "nativeAnswerOpenedHistory.v1"
+    private let orderKey = "nativeAnswerOpenedHistory.order.v1"
     private let maximumPerQuestion = 500
+    private let maximumQuestions = 200
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -303,7 +305,20 @@ actor UserDefaultsAnswerOpenedHistory: AnswerOpenedHistory {
         answers.removeAll { $0 == String(answerID) }
         answers.append(String(answerID))
         value[questionKey] = Array(answers.suffix(maximumPerQuestion))
+
+        var order = defaults.stringArray(forKey: orderKey) ?? Array(value.keys)
+        order.removeAll { $0 == questionKey }
+        order.append(questionKey)
+        if order.count > maximumQuestions {
+            let overflow = order.prefix(order.count - maximumQuestions)
+            for evictedKey in overflow {
+                value.removeValue(forKey: evictedKey)
+            }
+            order = Array(order.suffix(maximumQuestions))
+        }
+
         defaults.set(value, forKey: key)
+        defaults.set(order, forKey: orderKey)
     }
 
     private func storage() -> [String: [String]] {

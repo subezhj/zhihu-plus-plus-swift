@@ -13,6 +13,7 @@ final class NativeLoginModel: ObservableObject {
     private let verifier: NativeWebLoginVerifier
     private let onLoginSuccess: () -> Void
     private var submissionGate = LoginSubmissionGate()
+    private var verificationTask: Task<Void, Never>?
 
     init(accountStore: AccountJSONStore, onLoginSuccess: @escaping () -> Void) {
         verifier = NativeWebLoginVerifier(accountStore: accountStore)
@@ -30,11 +31,15 @@ final class NativeLoginModel: ObservableObject {
 
     func cancelByUser() -> Bool {
         guard submissionGate.cancelByUser() else { return false }
+        verificationTask?.cancel()
+        verificationTask = nil
         isVerifying = false
         return true
     }
 
     func cancelAfterDismissal() {
+        verificationTask?.cancel()
+        verificationTask = nil
         submissionGate.deactivate()
         isVerifying = false
     }
@@ -78,13 +83,19 @@ final class NativeLoginModel: ObservableObject {
     }
 
     private func completeLogin(cookiesJSON: String, submissionID: UUID) {
-        Task {
+        verificationTask?.cancel()
+        verificationTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                try await verifier.verifyAndSave(cookiesJSON: cookiesJSON)
-                guard submissionGate.finish(submissionID) else { return }
+                let verified = try await verifier.verify(cookiesJSON: cookiesJSON)
+                guard !Task.isCancelled, submissionGate.finish(submissionID) else { return }
+                try verifier.save(verified)
                 isVerifying = false
                 submissionGate.deactivate()
                 onLoginSuccess()
+            } catch where error.isNativeRequestCancellation {
+                _ = submissionGate.finish(submissionID)
+                isVerifying = false
             } catch {
                 guard submissionGate.finish(submissionID) else { return }
                 isVerifying = false
@@ -102,7 +113,7 @@ private final class NativeWebLoginVerifier {
         self.accountStore = accountStore
     }
 
-    func verifyAndSave(cookiesJSON: String) async throws {
+    func verify(cookiesJSON: String) async throws -> String {
         let cookies = try RiskControlCookieCodec.cookieValues(from: cookiesJSON)
         guard cookies["d_c0"]?.isEmpty == false else { throw ZhihuAPIError.authenticationRequired }
         let candidate = try Self.accountJSON(cookies: cookies)
@@ -112,9 +123,13 @@ private final class NativeWebLoginVerifier {
             for: URL(string: "https://www.zhihu.com/api/v4/me")!,
             authentication: .accountRequired
         )
+        try Task.checkCancellation()
         let profile = try NativeAccountCodec.decodeProfileResponse(profileData)
-        let verified = try NativeAccountCodec.merging(profile: profile, into: temporaryStore.load())
-        try accountStore.save(verified)
+        return try NativeAccountCodec.merging(profile: profile, into: temporaryStore.load())
+    }
+
+    func save(_ verifiedAccountJSON: String) throws {
+        try accountStore.save(verifiedAccountJSON)
     }
 
     private static func accountJSON(cookies: [String: String]) throws -> String {

@@ -50,22 +50,19 @@ private struct AnswerPagerPages: View {
         _selectionValue = State(initialValue: pager.current.id)
     }
 
-    /// 单个回答页（惰性渲染）
-    @ViewBuilder
-    private func answerPage(for contentID: Int64) -> some View {
-        if let answerStore = pager.store(forContentID: contentID) {
-            AnswerNativeView(
-                store: answerStore,
-                pinAnswerDate: preferences.pinAnswerDate,
-                onNavigate: onNavigate
-            )
-            .containerRelativeFrame(.horizontal)
-            .id(contentID)
-            .onAppear {
-                // 边界预加载：最后一个已加载回答出现时，异步加载更多相邻回答（与首页推荐流同哲学）
-                if contentID == answerIDs.last, pager.canLoadMoreAnswers {
-                    Task { await pager.loadNextAnswer() }
-                }
+    /// 单个回答页（惰性渲染，保证每个 ForEach 元素恒为 1 个顶层子视图）
+    private func answerPage(for contentID: Int64, store answerStore: AnswerStore) -> some View {
+        AnswerNativeView(
+            store: answerStore,
+            pinAnswerDate: preferences.pinAnswerDate,
+            onNavigate: onNavigate
+        )
+        .containerRelativeFrame(.horizontal)
+        .id(contentID)
+        .task(id: contentID) {
+            // 边界预加载：最后一个已加载回答出现时，异步加载更多相邻回答（离开时自动取消）
+            if contentID == loadedAnswerIDs.last, pager.canLoadMoreAnswers {
+                await pager.loadNextAnswer()
             }
         }
     }
@@ -85,13 +82,16 @@ private struct AnswerPagerPages: View {
     /// 线性加载方案（与首页推荐流同哲学）：渲染所有已加载路由，懒加载 + 边界触底加载，
     /// 无“中间页重组”，scrollPosition(id:) 跟随当前回答稳定不跳动
     private var answerIDs: [Int64] { pager.orderedContentIDs }
+    private var loadedAnswerIDs: [Int64] { answerIDs.filter { pager.store(forContentID: $0) != nil } }
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
-                    ForEach(answerIDs, id: \.self) { contentID in
-                        answerPage(for: contentID)
+                    ForEach(loadedAnswerIDs, id: \.self) { contentID in
+                        if let answerStore = pager.store(forContentID: contentID) {
+                            answerPage(for: contentID, store: answerStore)
+                        }
                     }
                     if pager.isPreparingNext || (pager.forwardAvailability == .loading && !pager.isLoadingComplete) {
                         loadingPlaceholderPage

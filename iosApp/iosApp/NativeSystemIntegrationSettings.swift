@@ -187,7 +187,7 @@ struct PerformanceDiagnosticEvent: Sendable {
             switch apiError {
             case .untrustedURL: return "untrusted_url"
             case .invalidResponse: return "invalid_response"
-            case let .httpStatus(status): return "http_status_\(status)"
+            case let .httpStatus(status, _): return "http_status_\(status)"
             case .authenticationRequired: return "authentication_required"
             case .accountUnavailable: return "account_unavailable"
             default: return "api_error"

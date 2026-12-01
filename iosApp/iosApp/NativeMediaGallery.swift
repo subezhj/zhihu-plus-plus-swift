@@ -529,12 +529,14 @@ private final class NativeAnimatedImageLoader: ObservableObject {
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse,
                   (200..<300).contains(response.statusCode),
-                  data.count <= 40 * 1_024 * 1_024,
-                  let decoded = NativeAnimatedImageDecoder.decode(data)
+                  data.count <= 40 * 1_024 * 1_024
             else { throw URLError(.cannotDecodeContentData) }
+            let decoded = await NativeAnimatedImageDecoder.decodeAsync(data)
+            try Task.checkCancellation()
+            guard let decoded else { throw URLError(.cannotDecodeContentData) }
             guard loadedURL == url else { return }
             image = decoded
-        } catch is CancellationError {
+        } catch where error.isNativeRequestCancellation {
         } catch {
             guard loadedURL == url else { return }
             didFail = true
@@ -546,6 +548,14 @@ enum NativeAnimatedImageDecoder {
     private static let maximumFrameCount = 60
     private static let maximumTotalPixels = 24_000_000
     private static let maximumPixelSize = 1_600
+
+    static func decodeAsync(_ data: Data) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: decode(data))
+            }
+        }
+    }
 
     static func decode(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -626,14 +636,25 @@ struct NativeMediaDismissalPolicy {
 
 @MainActor
 private final class NativeMediaImageStore: ObservableObject {
-    private struct LoadOperation {
+    private final class LoadOperation {
         let id = UUID()
         let task: Task<Data, Error>
+        var waiterCount = 0
+
+        init(task: Task<Data, Error>) {
+            self.task = task
+        }
     }
 
     @Published private var images: [URL: UIImage] = [:]
     @Published private var failedURLs: Set<URL> = []
     private var operations: [URL: LoadOperation] = [:]
+
+    deinit {
+        for operation in operations.values {
+            operation.task.cancel()
+        }
+    }
 
     func image(for url: URL) -> UIImage? { images[url] }
     func didFail(_ url: URL) -> Bool { failedURLs.contains(url) }
@@ -654,20 +675,35 @@ private final class NativeMediaImageStore: ObservableObject {
             })
             operations[url] = operation
         }
+        operation.waiterCount += 1
+        defer {
+            operation.waiterCount -= 1
+            if operation.waiterCount <= 0, operations[url]?.id == operation.id {
+                operations.removeValue(forKey: url)
+                operation.task.cancel()
+            }
+        }
         do {
             let data = try await operation.task.value
-            let decodedImage = await Task.detached(priority: .userInitiated) {
-                UIImage(data: data)
-            }.value
+            try Task.checkCancellation()
+            let decodedImage = await Self.decodeImage(data)
+            try Task.checkCancellation()
             guard let decodedImage else { throw URLError(.cannotDecodeContentData) }
             images[url] = decodedImage
             failedURLs.remove(url)
-        } catch is CancellationError {
-            // A second visible page may still await the shared operation.
+        } catch where error.isNativeRequestCancellation {
+            // Remaining waiters keep the shared operation alive.
         } catch {
             failedURLs.insert(url)
         }
-        if operations[url]?.id == operation.id { operations.removeValue(forKey: url) }
+    }
+
+    nonisolated private static func decodeImage(_ data: Data) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: UIImage(data: data))
+            }
+        }
     }
 }
 

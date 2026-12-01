@@ -199,11 +199,9 @@ public struct LiquidGlassModifier<S: Shape>: ViewModifier {
                 .compositingGroup()
             }
         } else if #available(iOS 26.0, *) {
-            // Apple iOS 26 原生液态玻璃（Liquid Glass）：
-            // glassEffect 提供真玻璃材质（高斯模糊/折射），clipShape 将玻璃轮廓裁剪为所需形状
+            // Apple iOS 26 原生液态玻璃（Liquid Glass）：使用 in: shape 保留边缘高光与折射
             content
-                .glassEffect(.regular)
-                .clipShape(shape)
+                .glassEffect(.regular, in: shape)
         } else {
             content.background {
                 ZStack {
@@ -259,6 +257,12 @@ public extension View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
     }
+
+    /// 统一阅读器与详情页最大可读行宽（iPhone 满宽，iPad/横屏居中限制在 680pt 以内）
+    func nativeReadableColumn(maxWidth: CGFloat = 680) -> some View {
+        frame(maxWidth: maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
 }
 
 /// 信息流卡片间距标准：卡片间上/下边距均为 6pt（视觉间距 12pt）。
@@ -280,8 +284,8 @@ private struct NativeFeedCardModifier: ViewModifier {
         switch presentation.feedCardStyle {
         case .standard:
             content
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.nativeSecondarySystemGroupedBackground)
@@ -289,11 +293,17 @@ private struct NativeFeedCardModifier: ViewModifier {
                             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                                 .stroke(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.05), lineWidth: 0.5)
                         )
+                        .shadow(
+                            color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.035),
+                            radius: 2,
+                            x: 0,
+                            y: 1
+                        )
                 )
         case .lightLiquidGlass:
             content
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.nativeSecondarySystemGroupedBackground)
@@ -357,6 +367,11 @@ public extension Color {
 // MARK: - Global Typography System
 
 public enum NativeTypography {
+    /// 阅读页主标题（回答 / 文章 21pt Bold，随阅读字号比例联动）
+    public static func readingTitle(scale: CGFloat = 1.0) -> Font {
+        .system(size: 21 * scale, weight: .bold)
+    }
+
     /// 页面主标题 / 问题大标题 (19pt Bold)
     public static func pageTitle(scale: CGFloat = 1.0) -> Font {
         .system(size: 19 * scale, weight: .bold)

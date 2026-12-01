@@ -15,12 +15,12 @@ enum ZhihuRequestAuthentication: Sendable {
     case accountRequired
 }
 
-enum ZhihuAPIError: LocalizedError, Equatable {
+enum ZhihuAPIError: LocalizedError, Equatable, Sendable {
     case untrustedURL
     case accountUnavailable
     case authenticationRequired
     case invalidResponse
-    case httpStatus(Int)
+    case httpStatus(Int, message: String? = nil)
     case malformedPayload
 
     var errorDescription: String? {
@@ -33,7 +33,10 @@ enum ZhihuAPIError: LocalizedError, Equatable {
             return "请登录或重新登录后重试"
         case .invalidResponse:
             return "服务器返回了无效响应"
-        case let .httpStatus(status):
+        case let .httpStatus(status, message):
+            if let message, !message.isEmpty {
+                return "\(message)（HTTP \(status)）"
+            }
             return "请求失败（HTTP \(status)）"
         case .malformedPayload:
             return "内容格式无法识别"
@@ -111,6 +114,7 @@ actor ZhihuAPIClient {
 
     private let accountStore: AccountJSONStore
     private let session: URLSession
+    private let ownsSession: Bool
     private let signer: ZhihuRequestSigning
     private let diagnostics: PerformanceDiagnosticsClient
 
@@ -121,9 +125,16 @@ actor ZhihuAPIClient {
         diagnostics: PerformanceDiagnosticsClient = .disabled
     ) {
         self.accountStore = accountStore
+        self.ownsSession = (session == nil)
         self.session = session ?? Self.makeSession()
         self.signer = signer
         self.diagnostics = diagnostics
+    }
+
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
+        }
     }
 
     func data(
@@ -136,51 +147,88 @@ actor ZhihuAPIClient {
         let startedAt = ProcessInfo.processInfo.systemUptime
         let endpoint = PerformanceDiagnosticEndpoint(url: url)
         var statusCode: Int?
+        let isIdempotentGET = method.uppercased() == "GET" && body == nil
+        let maxAttempts = isIdempotentGET ? 3 : 1
+        let backoffNanoseconds: [UInt64] = [300_000_000, 800_000_000]
+
         do {
             guard ZhihuAPIURLPolicy.allowsAPIRequest(url) else { throw ZhihuAPIError.untrustedURL }
-            let credentials = try credentials(authentication: authentication)
-            var request = URLRequest(url: url)
-            request.httpMethod = method
-            request.httpBody = body
-            additionalHeaders.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-            request.setValue(credentials.userAgent, forHTTPHeaderField: "User-Agent")
 
-            if !credentials.cookies.isEmpty {
-                request.setValue(
-                    credentials.cookies.keys.sorted().map { "\($0)=\(credentials.cookies[$0] ?? "")" }.joined(separator: "; "),
-                    forHTTPHeaderField: "Cookie"
-                )
-            }
-            if let xsrf = credentials.cookies["_xsrf"]?.nonBlank {
-                request.setValue(xsrf, forHTTPHeaderField: "x-xsrftoken")
-            }
-            signer.applySignature(to: &request, cookies: credentials.cookies, body: body)
+            for attempt in 0..<maxAttempts {
+                try Task.checkCancellation()
+                let credentials = try credentials(authentication: authentication)
+                let requestAccountID = (accountStore as? MultipleAccountJSONStore).flatMap { try? $0.currentAccountID() }
+                let requestSessionToken = credentials.cookies["z_c0"]
 
-            let (data, response) = try await session.data(for: request)
-            guard let response = response as? HTTPURLResponse,
-                  let finalURL = response.url,
-                  ZhihuAPIURLPolicy.allowsAPIRequest(finalURL)
-            else { throw ZhihuAPIError.invalidResponse }
-            statusCode = response.statusCode
-            try persistResponseCookies(response)
-            guard (200..<300).contains(response.statusCode) else {
-                throw ZhihuAPIError.httpStatus(response.statusCode)
+                var request = URLRequest(url: url)
+                request.httpMethod = method
+                request.httpBody = body
+                additionalHeaders.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+                request.setValue(credentials.userAgent, forHTTPHeaderField: "User-Agent")
+
+                if !credentials.cookies.isEmpty {
+                    request.setValue(
+                        credentials.cookies.keys.sorted().map { "\($0)=\(credentials.cookies[$0] ?? "")" }.joined(separator: "; "),
+                        forHTTPHeaderField: "Cookie"
+                    )
+                }
+                if let xsrf = credentials.cookies["_xsrf"]?.nonBlank {
+                    request.setValue(xsrf, forHTTPHeaderField: "x-xsrftoken")
+                }
+                signer.applySignature(to: &request, cookies: credentials.cookies, body: body)
+
+                do {
+                    let (data, response) = try await session.data(for: request)
+                    guard let response = response as? HTTPURLResponse,
+                          let finalURL = response.url,
+                          ZhihuAPIURLPolicy.allowsAPIRequest(finalURL)
+                    else { throw ZhihuAPIError.invalidResponse }
+                    statusCode = response.statusCode
+                    try persistResponseCookies(
+                        response,
+                        authentication: authentication,
+                        expectedAccountID: requestAccountID,
+                        expectedSessionToken: requestSessionToken
+                    )
+                    if (200..<300).contains(response.statusCode) {
+                        diagnostics.record(.init(
+                            durationMilliseconds: PerformanceDiagnosticEvent.duration(since: startedAt),
+                            category: "network",
+                            operation: "zhihu_api_request",
+                            result: .success,
+                            endpoint: endpoint,
+                            httpStatus: response.statusCode,
+                            responseBytes: data.count
+                        ))
+                        return data
+                    }
+                    let shouldRetryStatus = isIdempotentGET
+                        && attempt + 1 < maxAttempts
+                        && (response.statusCode == 429 || (500..<600).contains(response.statusCode))
+                    if shouldRetryStatus {
+                        try await Task.sleep(nanoseconds: backoffNanoseconds[attempt])
+                        continue
+                    }
+                    let serverMessage = Self.extractServerErrorMessage(from: data)
+                    throw ZhihuAPIError.httpStatus(response.statusCode, message: serverMessage)
+                } catch {
+                    if error.isNativeRequestCancellation {
+                        throw CancellationError()
+                    }
+                    if isIdempotentGET,
+                       attempt + 1 < maxAttempts,
+                       Self.isRetryableTransportError(error) {
+                        try await Task.sleep(nanoseconds: backoffNanoseconds[attempt])
+                        continue
+                    }
+                    throw error
+                }
             }
-            diagnostics.record(.init(
-                durationMilliseconds: PerformanceDiagnosticEvent.duration(since: startedAt),
-                category: "network",
-                operation: "zhihu_api_request",
-                result: .success,
-                endpoint: endpoint,
-                httpStatus: response.statusCode,
-                responseBytes: data.count
-            ))
-            return data
+            throw ZhihuAPIError.invalidResponse
         } catch {
+            let normalizedError: Error = error.isNativeRequestCancellation ? CancellationError() : error
             let result: PerformanceDiagnosticEvent.Result =
-                error is CancellationError || (error as? URLError)?.code == .cancelled
-                ? .cancelled
-                : .failure
+                normalizedError is CancellationError ? .cancelled : .failure
             diagnostics.record(.init(
                 durationMilliseconds: PerformanceDiagnosticEvent.duration(since: startedAt),
                 category: "network",
@@ -188,9 +236,9 @@ actor ZhihuAPIClient {
                 result: result,
                 endpoint: endpoint,
                 httpStatus: statusCode,
-                errorKind: PerformanceDiagnosticEvent.sanitizedErrorKind(error)
+                errorKind: PerformanceDiagnosticEvent.sanitizedErrorKind(normalizedError)
             ))
-            throw error
+            throw normalizedError
         }
     }
 
@@ -219,7 +267,13 @@ actor ZhihuAPIClient {
         }
     }
 
-    private func persistResponseCookies(_ response: HTTPURLResponse) throws {
+    private func persistResponseCookies(
+        _ response: HTTPURLResponse,
+        authentication: ZhihuRequestAuthentication,
+        expectedAccountID: String?,
+        expectedSessionToken: String?
+    ) throws {
+        if case .guest = authentication { return }
         guard let responseURL = response.url else { return }
         var headerFields: [String: String] = [:]
         response.allHeaderFields.forEach { key, value in
@@ -229,8 +283,23 @@ actor ZhihuAPIClient {
         let responseCookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: responseURL)
         guard !responseCookies.isEmpty else { return }
 
+        if let expectedAccountID,
+           let multiStore = accountStore as? MultipleAccountJSONStore,
+           (try? multiStore.currentAccountID()) != expectedAccountID {
+            return
+        }
+
         do {
-            try ZhihuAccountCookieWriter.merge(cookies: responseCookies, into: accountStore)
+            try accountStore.update { accountJSON in
+                guard let accountJSON else { return nil }
+                if let expectedSessionToken {
+                    let currentToken = (try? ZhihuAccountSessionCodec.credentials(from: accountJSON))?.cookies["z_c0"]
+                    if currentToken != expectedSessionToken {
+                        return accountJSON
+                    }
+                }
+                return try ZhihuAccountSessionCodec.merging(cookies: responseCookies, into: accountJSON)
+            }
         } catch let error as ZhihuAPIError {
             throw error
         } catch {
@@ -238,10 +307,31 @@ actor ZhihuAPIClient {
         }
     }
 
+    private static func isRetryableTransportError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func extractServerErrorMessage(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errorObject = root["error"] as? [String: Any],
+              let message = errorObject["message"] as? String
+        else { return nil }
+        return message.nonBlank
+    }
+
     private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
         return URLSession(
             configuration: configuration,
             delegate: ZhihuRedirectDelegate(),

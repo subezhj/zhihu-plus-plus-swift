@@ -82,10 +82,11 @@ actor URLSessionTopicRepository: TopicRepository {
         let baseCandidates = [
             "https://www.zhihu.com/api/v4/topics/\(topicID)/feeds/essence",
             "https://www.zhihu.com/api/v4/topics/\(topicID)/feeds/hot",
-            "https://api.zhihu.com/topics/\(topicID)/feeds/essence"
         ]
-        var lastError: Error = ZhihuAPIError.malformedPayload
+        var lastError: Error?
+        var succeededWithEmpty = false
         for base in baseCandidates {
+            try Task.checkCancellation()
             guard var components = URLComponents(string: base) else { continue }
             components.queryItems = [
                 URLQueryItem(name: "limit", value: String(limit)),
@@ -96,11 +97,14 @@ actor URLSessionTopicRepository: TopicRepository {
                 let data = try await client.data(for: url)
                 let feeds = try TopicResponseMapper.feeds(from: data)
                 if !feeds.isEmpty { return feeds }
+                succeededWithEmpty = true
             } catch {
+                if error.isNativeRequestCancellation { throw CancellationError() }
                 lastError = error
             }
         }
-        throw lastError
+        if succeededWithEmpty { return [] }
+        throw lastError ?? ZhihuAPIError.malformedPayload
     }
 }
 
@@ -252,8 +256,8 @@ final class TopicStore: ObservableObject {
     private static func presentableMessage(for error: Error, fallback: String) -> String {
         switch error {
         case ZhihuAPIError.authenticationRequired,
-             ZhihuAPIError.httpStatus(401),
-             ZhihuAPIError.httpStatus(403):
+             ZhihuAPIError.httpStatus(401, _),
+             ZhihuAPIError.httpStatus(403, _):
             return "话题需要登录后查看，请先在 App 内登录"
         default:
             return fallback

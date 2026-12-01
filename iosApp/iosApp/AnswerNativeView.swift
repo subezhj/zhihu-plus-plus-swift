@@ -7,6 +7,7 @@ struct AnswerNativeView: View {
     let onNavigate: (QANavigationIntent) -> Void
 
     @State private var showsCollections = false
+    @Environment(\.nativeContentPresentation) private var contentPresentation
 
     var body: some View {
         Group {
@@ -53,21 +54,21 @@ struct AnswerNativeView: View {
                         }
                     } label: {
                         Text(content.title)
-                            .font(.title2.bold())
+                            .font(NativeTypography.readingTitle(scale: contentPresentation.fontScale))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
-                            .lineSpacing(4)
+                            .lineSpacing(5)
                     }
                     .buttonStyle(.plain)
                     .disabled(content.questionID == nil)
                     .padding(.bottom, 2)
                 } else {
                     Text(content.title)
-                        .font(.title2.bold())
+                        .font(NativeTypography.readingTitle(scale: contentPresentation.fontScale))
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                        .lineSpacing(4)
+                        .lineSpacing(5)
                         .padding(.bottom, 2)
                 }
 
@@ -121,7 +122,7 @@ struct AnswerNativeView: View {
 
                 if let attachment = content.attachment {
                     QABodyView(
-                        blocks: [.video(UUID(), attachment)],
+                        blocks: [.video(Self.stableVideoBlockID(for: content.route.contentID), attachment)],
                         segmentSubject: content.route.kind == .answer
                             ? .answer(content.route.contentID)
                             : .article(content.route.contentID),
@@ -140,16 +141,18 @@ struct AnswerNativeView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.bottom, 96)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .nativeReadableColumn()
         }
         // 整页启用系统文本选择：正文已支持，标题/元数据等 Text 一并可长按选择/复制（Apple 官方交互）
         .textSelection(.enabled)
         // 保留深浅色阅读器底色（nativeSystemBackground），仅向底部延伸；顶部交还导航栏材料，
         // 使顶栏恢复标准高斯模糊（与评论页一致），滚动时内容在模糊下穿过
         .background(Color.nativeSystemBackground.ignoresSafeArea(edges: .bottom))
-        // iOS 26 标准滚动边缘效果：顶栏在滚动到边界时呈现柔和模糊过渡
+        // iOS 26 标准滚动边缘效果：顶栏与底部悬浮操作栏边界均呈现柔和模糊过渡
         .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .overlay(alignment: .bottom) {
             AnswerActionBar(
                 content: content,
@@ -221,6 +224,22 @@ struct AnswerNativeView: View {
     private var messageBinding: Binding<QAUserMessage?> {
         Binding(get: { store.message }, set: { _ in store.dismissMessage() })
     }
+
+    private static func stableVideoBlockID(for contentID: Int64) -> UUID {
+        let value = UInt64(bitPattern: contentID)
+        let bytes: uuid_t = (
+            0x5A, 0x48, 0x56, 0x49, 0x44, 0x45, 0x4F, 0x01,
+            UInt8((value >> 56) & 0xFF),
+            UInt8((value >> 48) & 0xFF),
+            UInt8((value >> 40) & 0xFF),
+            UInt8((value >> 32) & 0xFF),
+            UInt8((value >> 24) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8(value & 0xFF)
+        )
+        return UUID(uuid: bytes)
+    }
 }
 
 private struct QAAuthorRow: View {
@@ -235,20 +254,37 @@ private struct QAAuthorRow: View {
                 } placeholder: {
                     Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.tertiary)
                 }
-                .frame(width: 42, height: 42)
+                .frame(width: 40, height: 40)
                 .clipShape(Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(author.displayName).font(.headline)
+                .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(author.displayName)
+                        .font(NativeTypography.authorName())
+                        .foregroundStyle(.primary)
                     if !author.headline.isEmpty {
-                        Text(author.headline).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(author.headline)
+                            .font(NativeTypography.footnote())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                if author.personIntent != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
             }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
-            .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.nativeSecondarySystemGroupedBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                    )
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -348,6 +384,7 @@ private struct AnswerActionBar: View {
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .shadow(color: Color.black.opacity(0.15), radius: 10, x: 0, y: 4)
+        .frame(maxWidth: 520)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
     }

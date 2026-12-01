@@ -408,16 +408,27 @@ struct PinNativeView: View {
                         ForEach(detail.blocks) { block in content(block) }
                         if let poll = detail.poll { pollView(poll) }
                         if !detail.topics.isEmpty {
-                            Text("话题").font(.headline)
-                            Text(detail.topics.map { "# \($0)" }.joined(separator: "   "))
-                                .foregroundStyle(.tint)
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 8) {
+                                    ForEach(detail.topics, id: \.self) { topic in
+                                        Text("# \(topic)")
+                                            .nativeCapsuleBadge(foregroundColor: .accentColor)
+                                    }
+                                }
+                            }
+                            .scrollIndicators(.hidden)
                         }
                         if let error = store.mutationErrorMessage {
                             Text(error).font(.footnote).foregroundStyle(.red)
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .nativeReadableColumn()
                 }
+                .background(Color.nativeSystemBackground.ignoresSafeArea(edges: .bottom))
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .safeAreaInset(edge: .bottom) { actionBar(detail) }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -525,23 +536,15 @@ struct PinNativeView: View {
         }
     }
 
-    /// 想法正文富文本：段落 Text（含内联链接）+ 系统文本选择，排版与回答页正文一致
+    /// 想法正文富文本：缓存预解析结果，避免每次 body 重绘重复正则解析与生成随机 UUID
     private func pinRichBody(_ html: String) -> some View {
-        let pointSize = 15.5 * contentPresentation.fontScale
-        let lineSpacing = contentPresentation.extraLineSpacing(for: pointSize)
-        let blocks = QARichContentParser.blocks(from: html)
-        return VStack(alignment: .leading, spacing: contentPresentation.blockSpacing()) {
-            ForEach(blocks, id: \.id) { block in
-                blockRichText(block, pointSize: pointSize, lineSpacing: lineSpacing)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in
-            guard let destination = QABodyLinkResolver.resolve(url) else { return .discarded }
-            handlePinBodyDestination(destination)
-            return .handled
-        })
+        PinRichBodyView(
+            html: html,
+            pointSize: 15.5 * contentPresentation.fontScale,
+            lineSpacing: contentPresentation.extraLineSpacing(for: 15.5 * contentPresentation.fontScale),
+            blockSpacing: contentPresentation.blockSpacing(),
+            onHandleDestination: handlePinBodyDestination
+        )
     }
 
     @ViewBuilder
@@ -654,12 +657,11 @@ struct PinNativeView: View {
     }
 
     private func metadata(_ detail: PinDetailDTO) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        var value = "发布于 \(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(detail.createdTime))))"
+        let createdDate = Date(timeIntervalSince1970: TimeInterval(detail.createdTime))
+        var value = "发布于 \(createdDate.formatted(date: .abbreviated, time: .shortened))"
         if detail.updatedTime > detail.createdTime {
-            value += " · 编辑于 \(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(detail.updatedTime))))"
+            let updatedDate = Date(timeIntervalSince1970: TimeInterval(detail.updatedTime))
+            value += " · 编辑于 \(updatedDate.formatted(date: .abbreviated, time: .shortened))"
         }
         return value
     }
@@ -707,6 +709,57 @@ struct PinNativeView: View {
         } ?? []
         guard let index = images.firstIndex(where: { $0.display == selectedURL }) else { return }
         gallery = PinGalleryDestination(urls: images.map { $0.gallery }, initialIndex: index)
+    }
+}
+
+private struct PinRichBodyView: View {
+    let html: String
+    let pointSize: CGFloat
+    let lineSpacing: CGFloat
+    let blockSpacing: CGFloat
+    let onHandleDestination: (QALinkDestination) -> Void
+
+    @State private var blocks: [QABodyBlock]
+
+    init(
+        html: String,
+        pointSize: CGFloat,
+        lineSpacing: CGFloat,
+        blockSpacing: CGFloat,
+        onHandleDestination: @escaping (QALinkDestination) -> Void
+    ) {
+        self.html = html
+        self.pointSize = pointSize
+        self.lineSpacing = lineSpacing
+        self.blockSpacing = blockSpacing
+        self.onHandleDestination = onHandleDestination
+        _blocks = State(initialValue: QARichContentParser.blocks(from: html))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: blockSpacing) {
+            ForEach(blocks, id: \.id) { block in
+                switch block {
+                case let .paragraph(_, runs), let .heading(_, _, runs), let .quote(_, runs):
+                    Text(QARichTextFormatter.attributed(runs, pointSize: pointSize))
+                        .font(.system(size: pointSize))
+                        .lineSpacing(lineSpacing)
+                        .tint(Color.accentColor)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let destination = QABodyLinkResolver.resolve(url) else { return .discarded }
+            onHandleDestination(destination)
+            return .handled
+        })
+        .onChange(of: html) { _, updatedHTML in
+            blocks = QARichContentParser.blocks(from: updatedHTML)
+        }
     }
 }
 

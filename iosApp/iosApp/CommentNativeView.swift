@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -10,12 +11,13 @@ final class CommentHostModel: ObservableObject, Identifiable {
     @Published private(set) var personModel: PersonHostModel?
 
     private let accountStore: AccountJSONStore
-    let onPersonNavigate: (PersonNavigationIntent) -> Void
-    let onNavigate: (QANavigationIntent) -> Void
+    var onPersonNavigate: (PersonNavigationIntent) -> Void
+    var onNavigate: (QANavigationIntent) -> Void
 
     init(
         route: CommentThreadRouteDTO,
         accountStore: AccountJSONStore,
+        client: ZhihuAPIClient? = nil,
         repository: CommentRepository? = nil,
         onPersonNavigate: @escaping (PersonNavigationIntent) -> Void,
         onNavigate: @escaping (QANavigationIntent) -> Void = { _ in }
@@ -29,7 +31,7 @@ final class CommentHostModel: ObservableObject, Identifiable {
         store = CommentSessionStore(
             route: route,
             repository: repository ?? URLSessionCommentRepository(
-                client: ZhihuAPIClient(accountStore: accountStore)
+                client: client ?? ZhihuAPIClient(accountStore: accountStore)
             ),
             sessionID: sessionID,
             onOpenPerson: { payload in openPerson?(payload) }
@@ -37,10 +39,12 @@ final class CommentHostModel: ObservableObject, Identifiable {
         openPerson = { [weak self] payload in self?.presentPerson(payload) }
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            dispose()
-        }
+    func updateNavigation(
+        onPersonNavigate: @escaping (PersonNavigationIntent) -> Void,
+        onNavigate: @escaping (QANavigationIntent) -> Void
+    ) {
+        self.onPersonNavigate = onPersonNavigate
+        self.onNavigate = onNavigate
     }
 
     func dispose() {
@@ -643,6 +647,7 @@ private struct CommentComposerBar: View {
     @State private var showsEmojiPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var photoError: String?
+    @State private var draftThumbnail: UIImage?
     @FocusState private var isDraftFocused: Bool
 
     var body: some View {
@@ -668,6 +673,16 @@ private struct CommentComposerBar: View {
                 }
             }
         }
+        .task(id: store.draft.imageData) {
+            guard let data = store.draft.imageData else {
+                draftThumbnail = nil
+                return
+            }
+            let decoded = await Self.decodeThumbnail(from: data)
+            if !Task.isCancelled {
+                draftThumbnail = decoded
+            }
+        }
         .onAppear {
             isDraftFocused = store.composerPresentation.isActive(for: level)
         }
@@ -688,6 +703,21 @@ private struct CommentComposerBar: View {
         }
     }
 
+    nonisolated private static func decodeThumbnail(from data: Data) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 88,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
+    }
+
     private var activeComposer: some View {
         VStack(spacing: 6) {
             // 顶层微型提示条：回复特定人或有待发送图片时提示，始终包含右侧关闭按钮
@@ -706,7 +736,7 @@ private struct CommentComposerBar: View {
                     .background(Color.accentColor.opacity(0.1), in: Capsule())
                 }
 
-                if let imageData = store.draft.imageData, let image = UIImage(data: imageData) {
+                if let image = draftThumbnail {
                     HStack(spacing: 4) {
                         Image(uiImage: image)
                             .resizable()

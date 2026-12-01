@@ -108,6 +108,7 @@
 		0B400000000000000000011 /* NativeSystemIntegrationSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B300000000000000000011 /* NativeSystemIntegrationSettingsTests.swift */; };
 		0B400000000000000000012 /* NativeTranslationAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B300000000000000000012 /* NativeTranslationAvailabilityTests.swift */; };
 		0B400000000000000000013 /* QuestionAnswerFeatureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B300000000000000000013 /* QuestionAnswerFeatureTests.swift */; };
+		0B40000000000000000009A /* AuditRegressionSwiftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B30000000000000000009A /* AuditRegressionSwiftTests.swift */; };
 		0E200000000000000000001 /* KaTeXResources in Resources */ = {isa = PBXBuildFile; fileRef = 0E100000000000000000001 /* KaTeXResources */; };
 		0E200000000000000000002 /* QAKaTeXRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E100000000000000000002 /* QAKaTeXRenderer.swift */; };
 		0F200000000000000000001 /* NativeContentPosterShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F100000000000000000001 /* NativeContentPosterShare.swift */; };
@@ -233,6 +234,7 @@
 		0B300000000000000000011 /* NativeSystemIntegrationSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSystemIntegrationSettingsTests.swift; sourceTree = "<group>"; };
 		0B300000000000000000012 /* NativeTranslationAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTranslationAvailabilityTests.swift; sourceTree = "<group>"; };
 		0B300000000000000000013 /* QuestionAnswerFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionAnswerFeatureTests.swift; sourceTree = "<group>"; };
+		0B30000000000000000009A /* AuditRegressionSwiftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuditRegressionSwiftTests.swift; sourceTree = "<group>"; };
 		0E100000000000000000001 /* KaTeXResources */ = {isa = PBXFileReference; lastKnownFileType = folder; path = KaTeXResources; sourceTree = "<group>"; };
 		0E100000000000000000002 /* QAKaTeXRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QAKaTeXRenderer.swift; sourceTree = "<group>"; };
 		0F100000000000000000001 /* NativeContentPosterShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeContentPosterShare.swift; sourceTree = "<group>"; };
@@ -399,6 +401,7 @@
 				0B300000000000000000011 /* NativeSystemIntegrationSettingsTests.swift */,
 				0B300000000000000000012 /* NativeTranslationAvailabilityTests.swift */,
 				0B300000000000000000013 /* QuestionAnswerFeatureTests.swift */,
+				0B30000000000000000009A /* AuditRegressionSwiftTests.swift */,
 				0E300000000000000000001 /* KaTeXResourceTests.swift */,
 			);
 			path = iosAppTests;
@@ -618,6 +621,7 @@
 				0B400000000000000000011 /* NativeSystemIntegrationSettingsTests.swift in Sources */,
 				0B400000000000000000012 /* NativeTranslationAvailabilityTests.swift in Sources */,
 				0B400000000000000000013 /* QuestionAnswerFeatureTests.swift in Sources */,
+				0B40000000000000000009A /* AuditRegressionSwiftTests.swift in Sources */,
 				0E400000000000000000001 /* KaTeXResourceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -770,6 +774,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -797,6 +802,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -818,6 +824,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.github.kangyun1994.zhplus.swiftTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iosApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iosApp";
@@ -841,6 +848,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.github.kangyun1994.zhplus.swiftTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iosApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iosApp";

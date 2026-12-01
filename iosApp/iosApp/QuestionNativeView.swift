@@ -6,7 +6,7 @@ struct QuestionNativeView: View {
     @Environment(\.nativeContentPresentation) private var contentPresentation
     @ScaledMetric(relativeTo: .subheadline) private var detailSummaryPointSize: CGFloat = 15
 
-    @StateObject private var downloadManager = OfflineDownloadManager.shared
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @State private var showsOfflineSheet = false
     @State private var isOfflineCached = false
 
@@ -233,6 +233,7 @@ struct QuestionNativeView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Color.nativeSystemGroupedBackground.ignoresSafeArea())
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .refreshable { await store.refresh() }
             .overlay(alignment: .bottom) {
                 QuestionActionBar(

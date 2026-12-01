@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-protocol AccountJSONStore {
+protocol AccountJSONStore: Sendable {
     func load() throws -> String?
     func save(_ accountJSON: String) throws
     func clear() throws
@@ -47,13 +47,14 @@ extension AccountJSONStore {
     }
 }
 
-final class KeychainAccountStore: MultipleAccountJSONStore {
+final class KeychainAccountStore: MultipleAccountJSONStore, @unchecked Sendable {
     static let defaultService = "com.github.zly2006.zhplus.ios.account"
     static let defaultAccount = "account-json-v1"
 
     enum StoreError: LocalizedError {
         case keychain(OSStatus)
         case invalidUTF8
+        case corruptedVault
 
         var errorDescription: String? {
             switch self {
@@ -61,6 +62,8 @@ final class KeychainAccountStore: MultipleAccountJSONStore {
                 return SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)"
             case .invalidUTF8:
                 return "Stored account data is not valid UTF-8"
+            case .corruptedVault:
+                return "Stored account vault could not be decoded safely"
             }
         }
     }
@@ -238,10 +241,16 @@ final class KeychainAccountStore: MultipleAccountJSONStore {
         guard let rawValue = try loadRawUnlocked() else {
             return LoadedVault(envelope: .empty, requiresPersistence: false)
         }
-        if let data = rawValue.data(using: .utf8),
-           let envelope = try? JSONDecoder().decode(AccountVaultEnvelope.self, from: data),
-           envelope.format == AccountVaultEnvelope.currentFormat {
-            return LoadedVault(envelope: envelope.normalized(), requiresPersistence: false)
+        if let data = rawValue.data(using: .utf8) {
+            if let envelope = try? JSONDecoder().decode(AccountVaultEnvelope.self, from: data),
+               envelope.format == AccountVaultEnvelope.currentFormat {
+                return LoadedVault(envelope: envelope.normalized(), requiresPersistence: false)
+            }
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let format = root["format"] as? String,
+               format.hasPrefix("zhihu-plus-plus-account-vault-") {
+                throw StoreError.corruptedVault
+            }
         }
 
         var migrated = AccountVaultEnvelope.empty

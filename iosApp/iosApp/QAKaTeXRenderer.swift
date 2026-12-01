@@ -189,6 +189,7 @@ final class QAKaTeXRenderService {
     private let cache = NSCache<NSString, UIImage>()
     private let engine: QAKaTeXWebEngine
     private var queue: [WorkItem] = []
+    private var activeWorkID: UUID?
     private var cancelledWorkIDs: Set<UUID> = []
     private var isDraining = false
 
@@ -222,7 +223,14 @@ final class QAKaTeXRenderService {
     }
 
     private func cancel(_ workID: UUID) {
-        cancelledWorkIDs.insert(workID)
+        if let queuedIndex = queue.firstIndex(where: { $0.id == workID }) {
+            let item = queue.remove(at: queuedIndex)
+            item.continuation.resume(throwing: CancellationError())
+            return
+        }
+        if activeWorkID == workID {
+            cancelledWorkIDs.insert(workID)
+        }
     }
 
     private func startDrainingIfNeeded() {
@@ -245,8 +253,10 @@ final class QAKaTeXRenderService {
                 continue
             }
 
+            activeWorkID = item.id
             do {
                 let image = try await engine.render(item.request)
+                activeWorkID = nil
                 if cancelledWorkIDs.remove(item.id) != nil {
                     item.continuation.resume(throwing: CancellationError())
                     continue
@@ -261,6 +271,7 @@ final class QAKaTeXRenderService {
                 }
                 item.continuation.resume(returning: image)
             } catch {
+                activeWorkID = nil
                 cancelledWorkIDs.remove(item.id)
                 item.continuation.resume(throwing: error)
             }

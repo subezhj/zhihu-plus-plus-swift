@@ -143,6 +143,16 @@ struct PersonProfileHeader: View {
 
     @ViewBuilder
     private var actions: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 12) {
+                actionButtonsRow
+            }
+        } else {
+            actionButtonsRow
+        }
+    }
+
+    private var actionButtonsRow: some View {
         HStack(spacing: 12) {
             followButton
                 .buttonStyle(.plain)

@@ -3,6 +3,21 @@ import Foundation
 /// Projects Zhihu's HTML into the immutable block vocabulary consumed by SwiftUI.
 /// Unknown tags retain their text instead of becoming tappable or being flattened into a WebView.
 enum QARichContentParser {
+    private static let brRegex = try! NSRegularExpression(pattern: "(?i)<br\\s*/?>")
+    private static let blockCloseRegex = try! NSRegularExpression(pattern: "(?i)</(?:p|div|li|h[1-6]|blockquote|pre|figure)>")
+    private static let tagStripRegex = try! NSRegularExpression(pattern: "(?s)<[^>]*>")
+    private static let spacesRegex = try! NSRegularExpression(pattern: "[\\t ]+")
+    private static let newlinesRegex = try! NSRegularExpression(pattern: "\\n{3,}")
+    private static let tokenRegex = try! NSRegularExpression(pattern: "(?s)<[^>]*>|[^<]+")
+    private static let attributeRegex = try! NSRegularExpression(
+        pattern: #"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))"#
+    )
+
+    private static func replacing(_ regex: NSRegularExpression, in string: String, with template: String) -> String {
+        let range = NSRange(string.startIndex..<string.endIndex, in: string)
+        return regex.stringByReplacingMatches(in: string, range: range, withTemplate: template)
+    }
+
     static func blocks(from html: String) -> [QABodyBlock] {
         var parser = Parser(html: html)
         let blocks = parser.parse()
@@ -12,18 +27,13 @@ enum QARichContentParser {
     }
 
     static func plainText(_ html: String) -> String {
-        html
-            .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(
-                of: "(?i)</(?:p|div|li|h[1-6]|blockquote|pre|figure)>",
-                with: "\n",
-                options: .regularExpression
-            )
-            .replacingOccurrences(of: "(?s)<[^>]*>", with: "", options: .regularExpression)
-            .decodedHTMLEntities
-            .replacingOccurrences(of: "[\\t ]+", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = replacing(brRegex, in: html, with: "\n")
+        text = replacing(blockCloseRegex, in: text, with: "\n")
+        text = replacing(tagStripRegex, in: text, with: "")
+        text = text.decodedHTMLEntities
+        text = replacing(spacesRegex, in: text, with: " ")
+        text = replacing(newlinesRegex, in: text, with: "\n\n")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private struct Parser {
@@ -45,9 +55,8 @@ enum QARichContentParser {
         var videoBox: VideoBoxContext?
 
         mutating func parse() -> [QABodyBlock] {
-            let expression = try? NSRegularExpression(pattern: "(?s)<[^>]*>|[^<]+")
             let range = NSRange(html.startIndex..<html.endIndex, in: html)
-            for match in expression?.matches(in: html, range: range) ?? [] {
+            for match in QARichContentParser.tokenRegex.matches(in: html, range: range) {
                 guard let tokenRange = Range(match.range, in: html) else { continue }
                 consume(String(html[tokenRange]))
             }
@@ -459,19 +468,16 @@ enum QARichContentParser {
             let content = isClosing ? trimmed.dropFirst().trimmingCharacters(in: .whitespaces) : trimmed
             name = content.prefix { !$0.isWhitespace && $0 != "/" }.lowercased()
             var parsed: [String: String] = [:]
-            let pattern = #"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))"#
-            if let expression = try? NSRegularExpression(pattern: pattern) {
-                let string = String(content)
-                let range = NSRange(string.startIndex..<string.endIndex, in: string)
-                for match in expression.matches(in: string, range: range) {
-                    guard let keyRange = Range(match.range(at: 1), in: string) else { continue }
-                    let value = (2...4).compactMap { index -> String? in
-                        guard match.range(at: index).location != NSNotFound,
-                              let range = Range(match.range(at: index), in: string) else { return nil }
-                        return String(string[range])
-                    }.first ?? ""
-                    parsed[String(string[keyRange]).lowercased()] = decodeText(value, preserveWhitespace: true)
-                }
+            let string = String(content)
+            let range = NSRange(string.startIndex..<string.endIndex, in: string)
+            for match in QARichContentParser.attributeRegex.matches(in: string, range: range) {
+                guard let keyRange = Range(match.range(at: 1), in: string) else { continue }
+                let value = (2...4).compactMap { index -> String? in
+                    guard match.range(at: index).location != NSNotFound,
+                          let range = Range(match.range(at: index), in: string) else { return nil }
+                    return String(string[range])
+                }.first ?? ""
+                parsed[String(string[keyRange]).lowercased()] = decodeText(value, preserveWhitespace: true)
             }
             attributes = parsed
         }

@@ -142,25 +142,27 @@ struct NativeColumnRepository {
 }
 
 private func collectionURLWithInclude(_ url: URL) -> URL {
-    var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        return url
+    }
     components.queryItems = [
         URLQueryItem(name: "include", value: "data[*].content,excerpt,headline,target.author.badge_v2")
     ]
-    return components.url!
+    return components.url ?? url
 }
 
 private func columnItemsURL(_ columnID: String) -> URL {
-    var components = URLComponents(
-        url: URL(string: "https://www.zhihu.com/api/v4/columns")!
-            .appendingPathComponent(columnID)
-            .appendingPathComponent("items"),
-        resolvingAgainstBaseURL: false
-    )!
+    let baseURL = URL(string: "https://www.zhihu.com/api/v4/columns")!
+        .appendingPathComponent(columnID)
+        .appendingPathComponent("items")
+    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+        return baseURL
+    }
     components.queryItems = [
         URLQueryItem(name: "limit", value: "10"),
         URLQueryItem(name: "offset", value: "0"),
     ]
-    return components.url!
+    return components.url ?? baseURL
 }
 
 private struct PagingPayload: Decodable {

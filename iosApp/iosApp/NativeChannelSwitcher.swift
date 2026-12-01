@@ -27,7 +27,6 @@ struct NativeChannelSwitcher<Channel: Identifiable & Hashable, ChannelContent: V
         systemImage: @escaping (Channel) -> String,
         status: @escaping (Channel) -> String? = { _ in nil },
         collapseProgress: CGFloat = 0,
-        topTrailingControls: (() -> AnyView)? = nil,
         @ViewBuilder content: @escaping (Channel) -> ChannelContent
     ) {
         self.channels = channels
